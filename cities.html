@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>33WeatherNow - Cities</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg"/>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: { extend: { fontFamily: { sans: ['"Inter"', 'system-ui', 'sans-serif'] } } }
+    }
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    body { font-family: 'Inter', system-ui, sans-serif; }
+    .glass { background: rgba(255,255,255,0.12); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); border: 1px solid rgba(255,255,255,0.2); }
+    .scrollbar-hide::-webkit-scrollbar { display: none; }
+    .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
+    .fade-up { animation: fadeUp 0.4s ease both; }
+    @keyframes fadeUp { from { opacity:0; transform:translateY(12px); } to { opacity:1; transform:translateY(0); } }
+    .city-card { transition: transform 0.2s ease, box-shadow 0.2s ease; background: #1e293b; }
+    .city-card:hover { transform: translateY(-3px); }
+    .card-map { position: absolute; inset: 0; z-index: 0; }
+    .card-map .leaflet-control-attribution,
+    .card-map .leaflet-control-zoom { display: none !important; }
+    .card-overlay {
+      position: absolute; inset: 0; z-index: 1; pointer-events: none;
+      background: linear-gradient(135deg, rgba(15,23,42,0.55) 0%, rgba(15,23,42,0.35) 50%, rgba(15,23,42,0.75) 100%);
+    }
+    .card-overlay.night {
+      background: linear-gradient(135deg, rgba(15,23,42,0.85) 0%, rgba(30,27,75,0.8) 50%, rgba(15,23,42,0.9) 100%);
+    }
+    /* Rain intensity: light → medium → heavy (darker, less saturated) */
+    .card-overlay.rain-light {
+      background: linear-gradient(135deg, rgba(148,163,184,0.55) 0%, rgba(100,116,139,0.5) 50%, rgba(71,85,105,0.65) 100%);
+    }
+    .card-overlay.rain-medium {
+      background: linear-gradient(135deg, rgba(100,116,139,0.7) 0%, rgba(71,85,105,0.65) 50%, rgba(51,65,85,0.8) 100%);
+    }
+    .card-overlay.rain-heavy {
+      background: linear-gradient(135deg, rgba(71,85,105,0.8) 0%, rgba(51,65,85,0.78) 50%, rgba(30,41,59,0.88) 100%);
+    }
+    /* Storm: darkest base + lightning flash via pseudo-element */
+    .card-overlay.storm {
+      background: linear-gradient(135deg, rgba(30,41,59,0.88) 0%, rgba(15,23,42,0.85) 50%, rgba(2,6,23,0.92) 100%);
+    }
+    .card-overlay.storm::after {
+      content: ''; position: absolute; inset: 0;
+      background: rgba(226,232,240,0.85); opacity: 0;
+      animation: cardLightning 6s ease-in infinite;
+    }
+    @keyframes cardLightning {
+      0%, 90%, 92%, 94%, 100% { opacity: 0; }
+      91% { opacity: 0.75; }
+      93% { opacity: 0.5; }
+    }
+    /* Snow / Fog: bright gray, higher opacity */
+    .card-overlay.snow {
+      background: linear-gradient(135deg, rgba(226,232,240,0.75) 0%, rgba(203,213,225,0.7) 50%, rgba(148,163,184,0.8) 100%);
+    }
+    .card-overlay.fog {
+      background: linear-gradient(135deg, rgba(241,245,249,0.8) 0%, rgba(226,232,240,0.75) 50%, rgba(203,213,225,0.82) 100%);
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-gradient-to-b from-black to-slate-500">
+
+  <div id="nav-mount"></div>
+
+  <div id="search-overlay" class="hidden fixed inset-0 z-40 bg-black/40 backdrop-blur-sm" onclick="closeSearch()"></div>
+
+  <main class="pt-20 pb-12 px-4 max-w-2xl mx-auto">
+
+    <!-- Header -->
+    <div class="mb-6 fade-up">
+      <h1 class="text-2xl font-bold text-white mb-1">Saved Cities</h1>
+      <p class="text-white/50 text-sm">Check the weather across all your favourite places</p>
+    </div>
+
+    <!-- Search bar -->
+    <div class="relative z-50 mb-6 fade-up" style="animation-delay:.05s">
+      <div class="glass rounded-2xl flex items-center gap-3 px-4 py-3">
+        <svg class="w-5 h-5 text-white/50 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-4.35-4.35M17 11A6 6 0 115 11a6 6 0 0112 0z"/>
+        </svg>
+        <input id="search-input" type="text" placeholder="Search and add a city..."
+          class="flex-1 bg-transparent text-white placeholder-white/30 text-sm outline-none"
+          oninput="onSearchInput(event)" oncompositionend="onSearchInput(event)" onfocus="openSearch()" onkeydown="onSearchKey(event)"/>
+        <button onclick="useMyLocation()"
+          class="flex-shrink-0 p-1.5 rounded-xl hover:bg-white/20 transition-colors text-white/60 hover:text-white" title="Add current location">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"/>
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"/>
+          </svg>
+        </button>
+      </div>
+      <div id="search-results" class="hidden absolute top-full left-0 right-0 mt-2 bg-slate-800/95 backdrop-blur-xl border border-white/10 rounded-2xl overflow-hidden max-h-64 overflow-y-auto scrollbar-hide shadow-2xl"></div>
+    </div>
+
+    <!-- City grid -->
+    <div id="cities-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-3"></div>
+
+    <!-- Empty state -->
+    <div id="cities-empty" class="hidden flex flex-col items-center gap-4 py-20 text-center fade-up">
+      <p class="text-white/70 font-medium text-lg">No saved cities yet</p>
+      <p class="text-white/40 text-sm leading-relaxed max-w-xs">Search above to add a city, or tap ☆ on the weather page to save your current location</p>
+    </div>
+
+  </main>
+
+  <div id="footer-mount"></div>
+
+  <script src="js/weather.js"></script>
+  <script>
+    document.getElementById('nav-mount').innerHTML = renderNav('cities');
+    document.getElementById('footer-mount').innerHTML = renderFooter();
+
+    let searchTimer = null;
+
+    renderCities();
+
+    async function renderCities() {
+      const favs  = Favs.all();
+      const grid  = document.getElementById('cities-grid');
+      const empty = document.getElementById('cities-empty');
+
+      if (!favs.length) {
+        grid.innerHTML = '';
+        empty.classList.remove('hidden');
+        return;
+      }
+      empty.classList.add('hidden');
+
+      // Skeleton
+      grid.innerHTML = favs.map((f, i) => `
+        <div class="city-card glass rounded-2xl p-5 text-white animate-pulse" style="animation-delay:${i * 0.05}s">
+          <div class="flex items-start justify-between mb-4">
+            <div>
+              <div class="h-4 bg-white/20 rounded w-20 mb-2"></div>
+              <div class="h-3 bg-white/10 rounded w-12"></div>
+            </div>
+            <div class="h-8 bg-white/10 rounded w-8"></div>
+          </div>
+          <div class="h-10 bg-white/20 rounded w-24 mb-1"></div>
+          <div class="h-3 bg-white/10 rounded w-16"></div>
+        </div>
+      `).join('');
+
+      // Parallel weather fetch
+      const results = await Promise.allSettled(
+        favs.map(f => fetchWeather(f.lat, f.lon))
+      );
+
+      grid.innerHTML = favs.map((f, i) => {
+        const res = results[i];
+        if (res.status === 'rejected') return buildErrorCard(f);
+        const d    = res.value;
+        const cur  = d.current;
+        const info = wmo(cur.weather_code);
+        const maxT = d.daily.temperature_2m_max[0];
+        const minT = d.daily.temperature_2m_min[0];
+
+        // Local time + day/night using city's tz (Open-Meteo returns tz-less strings in local tz)
+        const localTime = cur.time.slice(11, 16);
+        const sunriseStr = d.daily.sunrise[0];
+        const sunsetStr  = d.daily.sunset[0];
+        const night = cur.time < sunriseStr || cur.time > sunsetStr;
+        const code  = cur.weather_code;
+        let wxClass = '';
+        if ([95,96,99].includes(code))                       wxClass = 'storm';
+        else if ([65,82].includes(code))                     wxClass = 'rain-heavy';
+        else if ([63,81].includes(code))                     wxClass = 'rain-medium';
+        else if ([51,53,55,61,80].includes(code))            wxClass = 'rain-light';
+        else if ([71,73,75,77,85,86].includes(code))         wxClass = 'snow';
+        else if ([45,48].includes(code))                     wxClass = 'fog';
+
+        return `
+        <div class="city-card fade-up rounded-2xl p-5 text-white cursor-pointer relative overflow-hidden shadow-lg"
+          onclick="goToCity(${f.lat}, ${f.lon}, '${f.name.replace(/'/g, "\\'")}')"
+          style="animation-delay:${i * 0.07}s">
+          <div id="card-map-${i}" class="card-map"></div>
+          <div class="card-overlay ${wxClass} ${night ? 'night' : ''}"></div>
+
+          <div class="flex items-start justify-between mb-3 relative z-10">
+            <div>
+              <h2 class="text-base font-bold">${f.name}</h2>
+              <div class="flex items-center gap-2 mt-0.5 text-xs text-white/60">
+                <span>${night ? '🌙' : '☀️'} ${localTime}</span>
+                <span class="text-white/30">·</span>
+                <span>${info.label}</span>
+              </div>
+            </div>
+            <button onclick="event.stopPropagation(); removeFav('${f.name.replace(/'/g, "\\'")}')"
+              class="p-1.5 rounded-xl bg-black/20 hover:bg-black/40 transition-colors text-white/70 hover:text-white" title="Remove">
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M6 18L18 6M6 6l12 12"/>
+              </svg>
+            </button>
+          </div>
+
+          <div class="flex items-end justify-between relative z-10">
+            <div>
+              <div class="text-4xl font-bold leading-none">${dispTemp(cur.temperature_2m)}</div>
+              <div class="text-white/60 text-xs mt-1.5">Feels like ${dispTemp(cur.apparent_temperature)}</div>
+            </div>
+            <div class="text-right flex flex-col items-end">
+              <img src="${wiUrl(code, night)}" alt="" class="w-14 h-14 mb-1" style="filter: drop-shadow(0 4px 12px rgba(0,0,0,0.35));"/>
+              <div class="text-xs text-white/60">${dispTempNum(maxT)}° / ${dispTempNum(minT)}°</div>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-3 mt-3 pt-3 border-t border-white/15 relative z-10 text-xs text-white/60">
+            <span>💧 ${cur.relative_humidity_2m}%</span>
+            <span>💨 ${cur.wind_speed_10m} m/s ${windDir(cur.wind_direction_10m)}</span>
+          </div>
+        </div>`;
+      }).join('');
+
+      // Init a satellite mini-map inside each card as decorative background
+      favs.forEach((f, i) => {
+        if (results[i].status === 'rejected') return;
+        const el = document.getElementById(`card-map-${i}`);
+        if (!el) return;
+        const m = L.map(el, {
+          zoomControl: false, attributionControl: false,
+          dragging: false, touchZoom: false, doubleClickZoom: false,
+          scrollWheelZoom: false, boxZoom: false, keyboard: false,
+        }).setView([f.lat, f.lon], 11);
+        L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 18 }).addTo(m);
+        setTimeout(() => m.invalidateSize(), 120);
+      });
+    }
+
+    function buildErrorCard(f) {
+      return `
+        <div class="city-card glass rounded-2xl p-5 text-white opacity-60">
+          <div class="flex items-start justify-between mb-3">
+            <h2 class="text-base font-bold">${f.name}</h2>
+            <button onclick="removeFav('${f.name.replace(/'/g, "\\'")}')" class="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 transition-colors text-white/60">
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M6 18L18 6M6 6l12 12"/></svg>
+            </button>
+          </div>
+          <p class="text-white/40 text-sm">Failed to load weather data</p>
+        </div>`;
+    }
+
+    function goToCity(lat, lon, name) {
+      LastLocation.set(name, lat, lon);
+      window.location.href = 'index.html';
+    }
+
+    function removeFav(name) {
+      Favs.remove(name);
+      renderCities();
+      document.getElementById('nav-mount').innerHTML = renderNav('cities');
+    }
+
+    function useMyLocation() {
+      if (!navigator.geolocation) return;
+      navigator.geolocation.getCurrentPosition(async pos => {
+        const { latitude: lat, longitude: lon } = pos.coords;
+        const name = await reverseGeocode(lat, lon);
+        Favs.add(name, lat, lon);
+        renderCities();
+        document.getElementById('nav-mount').innerHTML = renderNav('cities');
+      });
+    }
+
+    function openSearch()  { document.getElementById('search-overlay').classList.remove('hidden'); }
+    function closeSearch() {
+      document.getElementById('search-overlay').classList.add('hidden');
+      document.getElementById('search-results').classList.add('hidden');
+      document.getElementById('search-input').value = '';
+    }
+
+    function onSearchInput(e) {
+      clearTimeout(searchTimer);
+      const q = e.target.value.trim();
+      if (!q) { document.getElementById('search-results').classList.add('hidden'); return; }
+      searchTimer = setTimeout(() => doSearch(q), 320);
+    }
+
+    function onSearchKey(e) { if (e.key === 'Escape') closeSearch(); }
+
+    async function doSearch(q) {
+      const el = document.getElementById('search-results');
+      el.innerHTML = `<div class="px-4 py-3 text-white/50 text-sm flex items-center gap-2">
+        <div class="w-4 h-4 border border-white/30 border-t-white/70 rounded-full animate-spin"></div> Searching...
+      </div>`;
+      el.classList.remove('hidden');
+      try {
+        const places = await geocode(q);
+        if (!places.length) { el.innerHTML = '<div class="px-4 py-3 text-white/40 text-sm">No results found</div>'; return; }
+        el.innerHTML = places.map(p => {
+          const short      = p.display_name.split(',')[0];
+          const sub        = p.display_name.split(',').slice(1, 3).join(',').trim();
+          const alreadySaved = Favs.has(short);
+          return `<button onclick="addCity(${p.lat}, ${p.lon}, '${short.replace(/'/g, "\\'")}')"
+            class="w-full text-left px-4 py-3 hover:bg-white/10 transition-colors flex items-center gap-3 ${alreadySaved ? 'opacity-50' : ''}">
+            <span class="text-white/40 text-sm flex-shrink-0">${alreadySaved ? '★' : '📍'}</span>
+            <div class="min-w-0">
+              <div class="text-white text-sm font-medium">${short} ${alreadySaved ? '<span class="text-xs text-white/40 font-normal">(saved)</span>' : ''}</div>
+              <div class="text-white/40 text-xs mt-0.5 truncate">${sub}</div>
+            </div>
+          </button>`;
+        }).join('');
+      } catch {
+        el.innerHTML = '<div class="px-4 py-3 text-white/40 text-sm">Search failed. Please try again.</div>';
+      }
+    }
+
+    function addCity(lat, lon, name) {
+      Favs.add(name, lat, lon);
+      closeSearch();
+      renderCities();
+      document.getElementById('nav-mount').innerHTML = renderNav('cities');
+    }
+  </script>
+</body>
+</html>
